@@ -1,0 +1,27 @@
+name: RMA connection test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Look up the server name
+        run: getent hosts pubfs-rma.fpac.usda.gov || echo "name lookup failed"
+      - name: Directory page, program-style name
+        run: |
+          curl -sS -o /dev/null -w "code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n" --max-time 40 \
+            -A "EmpowerAg-LRP-Calculator/1.0" https://pubfs-rma.fpac.usda.gov/pub/References/adm_livestock/2027/ || echo "FAILED (program-style name)"
+      - name: Directory page, browser-style name
+        run: |
+          curl -sS -o /dev/null -w "code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n" --max-time 40 \
+            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36" https://pubfs-rma.fpac.usda.gov/pub/References/adm_livestock/2027/ || echo "FAILED (browser-style name)"
+      - name: RMA website
+        run: |
+          curl -sS -o /dev/null -w "code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n" --max-time 40 \
+            -A "Mozilla/5.0" https://public.rma.usda.gov/livestockreports/LRPReport || echo "FAILED (report site)"
+      - name: Main RMA site
+        run: |
+          curl -sS -o /dev/null -w "code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n" --max-time 40 \
+            -A "Mozilla/5.0" https://www.rma.usda.gov/ || echo "FAILED (main site)"
