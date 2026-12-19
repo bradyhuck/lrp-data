@@ -39,10 +39,29 @@ class CheckFailed(Exception):
     pass
 
 
-def http_get(url, binary=True, timeout=120):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+def http_get(url, binary=True, timeout=180):
+    """Download with curl (retries built in). Returns bytes, or None if the server says 404."""
+    import subprocess, tempfile
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+        path = tf.name
+    try:
+        r = subprocess.run(
+            ["curl", "-sS", "--retry", "4", "--retry-delay", "5", "--retry-all-errors", "--connect-timeout", "30",
+             "--max-time", str(timeout), "-A", UA, "-H", "Accept: */*", "-o", path, "-w", "%{http_code}", url],
+            capture_output=True, text=True)
+        code = r.stdout.strip()
+        if r.returncode != 0:
+            raise RuntimeError("download failed (curl exit %d): %s" % (r.returncode, r.stderr.strip()[:300]))
+        if code == "404":
+            return None
+        if code != "200":
+            raise RuntimeError("download failed: HTTP %s for %s" % (code, url))
+        return open(path, "rb").read()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def crop_year(d):
@@ -55,12 +74,7 @@ def fetch_zip(d):
     ymd = d.strftime("%Y%m%d")
     name = ZIP_NAME.format(cy=cy, ymd=ymd)
     url = BASE.format(cy=cy) + name
-    try:
-        return http_get(url), name
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None, name
-        raise
+    return http_get(url), name
 
 
 def read_rate_rows(zbytes, d):
