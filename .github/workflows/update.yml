@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '25 19,20,21,22,23,0,1 * * *'
   workflow_dispatch:
+    inputs:
+      date:
+        description: 'Sales date YYYY-MM-DD (leave empty for today)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -16,8 +21,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build today's LRP data
-        run: python lrp_daily.py
+      - name: Build LRP data
+        env:
+          RUN_DATE: ${{ github.event.inputs.date }}
+        run: |
+          if [ -n "$RUN_DATE" ]; then
+            python lrp_daily.py --date "$RUN_DATE"
+          else
+            python lrp_daily.py
+          fi
       - name: Save the result
         run: |
           git config user.name "lrp-data-bot"
