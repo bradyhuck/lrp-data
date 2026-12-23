@@ -33,6 +33,9 @@ jobs:
           else
             python lrp_daily.py
           fi
+      - name: Build history files
+        run: python lrp_hist_build.py
+        continue-on-error: true
       - name: Save the result
         run: |
           git config user.name "lrp-data-bot"
