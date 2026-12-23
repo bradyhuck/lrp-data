@@ -1,0 +1,46 @@
+name: Backfill LRP history
+
+# Run by hand once: Actions tab, "Backfill LRP history", Run workflow.
+# Saves past sales dates into data/history/ (never changes data/latest.json) and then builds the
+# history files the website's LRP Cost History section reads. Safe to run again; days already saved are skipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'How many calendar days back to fill (95 covers 90 days plus a few holidays)'
+        required: true
+        default: '95'
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fill past days
+        env:
+          DAYS: ${{ inputs.days }}
+        run: |
+          case "$DAYS" in ''|*[!0-9]*) echo "days must be a number"; exit 1;; esac
+          python lrp_daily.py --backfill-days "$DAYS"
+      - name: Build history files
+        run: python lrp_hist_build.py
+      - name: Save the result
+        run: |
+          git config user.name "lrp-data-bot"
+          git config user.email "lrp-data-bot@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "Nothing new to save."
+          else
+            git commit -m "LRP history backfill"
+            git pull --rebase
+            git push
+          fi
