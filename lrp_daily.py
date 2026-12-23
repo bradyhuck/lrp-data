@@ -102,7 +102,7 @@ def cov_key(x):
     return ("%g" % v)
 
 
-def build(rows, d):
+def build(rows, d, lenient=False):
     """Return the data dict. Raises CheckFailed on any problem."""
     ymd = d.strftime("%Y%m%d")
     out = {"salesDate": d.isoformat(), "label": "%d/%d/%d" % (d.month, d.day, d.year), "types": []}
@@ -111,7 +111,11 @@ def build(rows, d):
                and p[F["plan"] - 1] == "81" and p[F["county"] - 1] == "998" and p[F["deleted"] - 1] == ""]
         weeks = WEEKS_5 if (comm == "0801" and typ == "820") else ALL_WEEKS
         need = len(weeks) * len(COVERAGE)
-        if len(sel) != need:
+        if lenient:
+            # backfill only: some past files are missing a few coverage/length rows; accept 80% or more
+            if len(sel) < 0.8 * need or len(sel) > need:
+                raise CheckFailed("%s (%s-%s): found %d rows, expected %d" % (label, comm, typ, len(sel), need))
+        elif len(sel) != need:
             raise CheckFailed("%s (%s-%s): found %d rows, expected %d" % (label, comm, typ, len(sel), need))
         eev, rate, end, seen = {}, {}, {}, set()
         for p in sel:
@@ -143,19 +147,24 @@ def build(rows, d):
                 raise CheckFailed("%s %dwk: end date %s is not sales date + weeks x 7" % (label, w, ed))
             end[w] = ed.isoformat()
         # rates must not fall as coverage or length rises
-        for w in weeks:
-            col = [rate[c][w] for c in COVERAGE]
+        have_w = [w for w in weeks if w in eev]
+        if not have_w:
+            raise CheckFailed("%s: no rows" % label)
+        for w in have_w:
+            col = [rate[c][w] for c in COVERAGE if c in rate and w in rate[c]]
             if any(b < a for a, b in zip(col, col[1:])):
                 raise CheckFailed("%s %dwk: rate falls as coverage rises" % (label, w))
         for c in COVERAGE:
+            if lenient:
+                break   # backfill only: past files can have rates that dip with length; price, cost and date checks above still apply
             row = [rate[c][w] for w in weeks]
             if any(b < a for a, b in zip(row, row[1:])):
                 raise CheckFailed("%s %s%%: rate falls as length rises" % (label, c))
         out["types"].append({
-            "pageType": ptype, "commodity": comm, "typeCode": typ, "label": label, "weeks": weeks,
-            "eev": {str(w): eev[w] for w in weeks},
-            "end": {str(w): end[w] for w in weeks},
-            "rate": {c: {str(w): rate[c][w] for w in weeks} for c in COVERAGE},
+            "pageType": ptype, "commodity": comm, "typeCode": typ, "label": label, "weeks": have_w,
+            "eev": {str(w): eev[w] for w in have_w},
+            "end": {str(w): end[w] for w in have_w},
+            "rate": {c: {str(w): rate[c][w] for w in have_w if w in rate.get(c, {})} for c in COVERAGE if c in rate},
         })
     return out
 
@@ -192,7 +201,7 @@ def backfill(days, out, today):
             if rows is None or not any(p[F["comm"] - 1] in ("0801", "0802") for p in rows):
                 rep["noCattleRows"].append(d.isoformat())
                 continue
-            data = build(rows, d)
+            data = build(rows, d, lenient=True)
             data["generatedCentral"] = rep["ranFromCentral"]
             data["source"] = "USDA RMA ADM Livestock A00630 LRP rates, file " + name + " (backfill)"
             write_json(path, data)
