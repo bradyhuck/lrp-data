@@ -7,7 +7,7 @@ If anything fails a check, nothing is written and the program exits with an erro
 so the website keeps showing the last good day.
 Only the Python standard library is used.
 """
-import argparse, datetime as dt, io, json, os, re, sys, urllib.request, zipfile
+import argparse, datetime as dt, io, json, os, re, sys, time, urllib.request, zipfile
 from zoneinfo import ZoneInfo
 
 BASE = "https://pubfs-rma.fpac.usda.gov/pub/References/adm_livestock/{cy}/"
@@ -167,14 +167,60 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
+def backfill(days, out, today):
+    """One-time fill of data/history/ for past sales dates. Never touches latest.json or status.json.
+    A day that has no file, no cattle rows, or fails a check is skipped and listed in the report."""
+    hist = os.path.join(out, "history")
+    os.makedirs(hist, exist_ok=True)
+    os.makedirs(os.path.join(out, "hist"), exist_ok=True)
+    rep = {"requested": days, "ranFromCentral": dt.datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M"),
+           "saved": [], "alreadyHad": 0, "noFile": [], "noCattleRows": [], "failed": []}
+    for k in range(1, days + 1):
+        d = today - dt.timedelta(days=k)
+        if d.weekday() >= 5:
+            continue
+        path = os.path.join(hist, d.isoformat() + ".json")
+        if os.path.exists(path):
+            rep["alreadyHad"] += 1
+            continue
+        try:
+            zbytes, name = fetch_zip(d)
+            if zbytes is None:
+                rep["noFile"].append(d.isoformat())
+                continue
+            rows = read_rate_rows(zbytes, d)
+            if rows is None or not any(p[F["comm"] - 1] in ("0801", "0802") for p in rows):
+                rep["noCattleRows"].append(d.isoformat())
+                continue
+            data = build(rows, d)
+            data["generatedCentral"] = rep["ranFromCentral"]
+            data["source"] = "USDA RMA ADM Livestock A00630 LRP rates, file " + name + " (backfill)"
+            write_json(path, data)
+            rep["saved"].append(d.isoformat())
+        except CheckFailed as e:
+            rep["failed"].append({"date": d.isoformat(), "why": str(e)[:200]})
+        except Exception as e:  # a download problem on one day must not stop the rest
+            rep["failed"].append({"date": d.isoformat(), "why": ("%s: %s" % (type(e).__name__, e))[:200]})
+        time.sleep(0.4)
+    write_json(os.path.join(out, "hist", "backfill_report.json"), rep)
+    print("Backfill: saved %d, already had %d, no file %d, no cattle rows %d, failed %d" % (
+        len(rep["saved"]), rep["alreadyHad"], len(rep["noFile"]), len(rep["noCattleRows"]), len(rep["failed"])))
+    if rep["failed"]:
+        print("Failed days:", rep["failed"])
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="sales date YYYY-MM-DD (default: today, Central Time)")
     ap.add_argument("--out", default="data")
     ap.add_argument("--local-zip", help="test mode: use this ZIP instead of downloading")
+    ap.add_argument("--backfill-days", type=int, help="one-time: save history files for this many past calendar days (does not change latest.json)")
     a = ap.parse_args()
     today = dt.datetime.now(ZoneInfo("America/Chicago")).date()
     d = dt.date.fromisoformat(a.date) if a.date else today
+    if a.backfill_days:
+        return backfill(a.backfill_days, a.out, today)
     os.makedirs(os.path.join(a.out, "history"), exist_ok=True)
     status = {"checkedCentral": dt.datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d %H:%M"), "date": d.isoformat()}
     latest_path = os.path.join(a.out, "latest.json")
